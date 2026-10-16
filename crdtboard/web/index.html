@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Сходится — совместная доска</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><a class="brand" href="/">◈ Сходится<span>CRDT LAB</span></a><span class="eyebrow">КУРСОВОЙ ПРОЕКТ / РАСПРЕДЕЛЁННЫЕ СИСТЕМЫ</span></header>
+<main>
+<section class="intro"><div><p class="eyebrow">ОДНА ДОСКА · ТРИ РЕПЛИКИ</p><h1>Работаем вместе.<br><span>Даже порознь.</span></h1><p class="subtitle">Изменяйте задачи на разных узлах. После восстановления связи копии автоматически объединятся.</p></div><aside class="summary"><span class="eyebrow">ВЫ ПОДКЛЮЧЕНЫ К</span><div class="node-name">Узел <strong id="node">…</strong><i id="indicator"></i></div><p id="connection">Подключение к серверу…</p><button id="network" disabled>Отключить синхронизацию</button></aside></section>
+<nav id="nodes" aria-label="Узлы кластера"></nav>
+<div id="error" role="alert" hidden></div>
+<section class="workspace"><div class="section-head"><div><h2>Общая доска</h2><p>Изменения сохраняются на текущем узле сразу.</p></div><span class="pill" id="count">0 задач</span></div>
+<form id="create"><label class="sr-only" for="title">Название новой задачи</label><input id="title" name="title" maxlength="200" required placeholder="Что нужно сделать?" autocomplete="off"><button type="submit">+ Добавить задачу</button></form>
+<div class="board" id="board"><section class="column"><h3><i class="dot todo"></i>Запланировано <span id="count-todo">0</span></h3><div id="todo"></div></section><section class="column"><h3><i class="dot doing"></i>В работе <span id="count-doing">0</span></h3><div id="doing"></div></section><section class="column"><h3><i class="dot done"></i>Готово <span id="count-done">0</span></h3><div id="done"></div></section></div>
+</section>
+<section class="observability"><div><p class="eyebrow">ПОД КАПОТОМ</p><h2>Согласованность видна</h2><p>Одинаковые полные хеши означают одинаковое CRDT-состояние, включая удалённые записи. Сравните их во вкладках узлов.</p></div><div class="metrics"><div><span>Хеш состояния · SHA-256</span><code id="hash">—</code></div><div class="metric-row"><div><span>Макс. версия поля · Lamport</span><strong id="clock">0</strong></div><div><span>Отметок удаления</span><strong id="deleted">0</strong></div></div><button class="secondary" id="sync">Запросить обмен сейчас</button><div id="peers"></div></div></section>
+<details><summary>Как показать eventual consistency за минуту</summary><ol><li>Откройте узлы A и B в разных вкладках и создайте задачу. Дождитесь её появления на обоих.</li><li>На узле B отключите синхронизацию. Добавьте по новой задаче на A и B: доски станут разными.</li><li>На обоих узлах проголосуйте за общую задачу. Можно также изменить её название по-разному.</li><li>Включите синхронизацию B. Все новые задачи появятся на обеих досках, голоса сложатся, а для названия будет выбрана одна версия.</li><li>Сравните полные хеши на A, B и C. После прекращения изменений и успешного обмена они совпадут.</li></ol><p>Отключается связь между серверами. Работа браузера без доступа к своему серверу в этот прототип не входит.</p></details>
+<footer>Сходится / учебный прототип <span>Python · SQLite · State-based CRDT</span></footer>
+</main>
+<dialog id="edit-dialog"><form id="edit-form"><h2>Изменить название</h2><label for="edit-title">Название задачи</label><input id="edit-title" required maxlength="200"><div class="dialog-actions"><button type="button" class="secondary" id="cancel-edit">Отмена</button><button type="submit">Сохранить</button></div></form></dialog>
+<dialog id="delete-dialog"><form id="delete-form"><h2>Удалить задачу?</h2><p>Удаление распространится на все узлы после синхронизации. Восстановление не предусмотрено.</p><div class="dialog-actions"><button type="button" class="secondary" id="cancel-delete">Отмена</button><button type="submit">Удалить</button></div></form></dialog>
+</body></html>

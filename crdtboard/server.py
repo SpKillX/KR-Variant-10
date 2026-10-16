@@ -1,0 +1,181 @@
+"""HTTP API, статический клиент и периодический anti-entropy обмен."""
+
+import argparse
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import threading
+import time
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+from . import crdt
+from .store import Store
+
+
+MAX_BODY = 8 * 1024 * 1024
+WEB = Path(__file__).parent / "web"
+
+
+class Node:
+    def __init__(self, name, database, peers, token, interval):
+        self.name, self.peers, self.token, self.interval = name, peers, token, interval
+        self.store = Store(database, name)
+        self.online = True
+        self.gate = threading.RLock()
+        self.sync_lock = threading.Lock()
+        self.stop = threading.Event()
+        self.links = {peer: {"ok": False, "message": "Ожидание обмена", "last_success": None} for peer in peers}
+
+    def sync(self):
+        with self.sync_lock:
+            for peer in self.peers:
+                with self.gate:
+                    if not self.online:
+                        return
+                try:
+                    req = Request(peer + "/internal/state", headers={"X-Cluster-Token": self.token})
+                    with urlopen(req, timeout=1.5) as reply:
+                        raw = reply.read(MAX_BODY + 1)
+                    if len(raw) > MAX_BODY:
+                        raise ValueError("Превышен размер состояния")
+                    incoming = json.loads(raw)
+                    # Перепроверка после I/O: изоляция блокирует и текущий обмен.
+                    with self.gate:
+                        if self.online:
+                            self.store.receive(incoming)
+                            self.links[peer] = {"ok": True, "message": "Обмен выполнен", "last_success": time.time()}
+                except (URLError, OSError, ValueError, KeyError, TypeError) as error:
+                    with self.gate:
+                        self.links[peer] = {"ok": False, "message": str(error), "last_success": self.links[peer]["last_success"]}
+
+    def run_sync(self):
+        while not self.stop.wait(self.interval):
+            self.sync()
+
+
+def handler_for(node):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def send(self, status, payload, mime="application/json; charset=utf-8"):
+            raw = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/api/state":
+                with node.gate:
+                    state = node.store.snapshot()
+                    self.send(200, {"node": node.name, "online": node.online,
+                                    "tasks": crdt.visible(state), "hash": crdt.digest(state),
+                                    "clock": crdt.max_clock(state), "peers": node.links,
+                                    "tombstones": sum(t["deleted"] for t in state["tasks"].values())})
+            elif path == "/internal/state":
+                if not hmac.compare_digest(self.headers.get("X-Cluster-Token", ""), node.token):
+                    return self.send(403, {"error": "Нет доступа"})
+                with node.gate:
+                    if not node.online:
+                        return self.send(503, {"error": "Узел изолирован"})
+                    self.send(200, node.store.snapshot())
+            elif path in ("/", "/app.js", "/style.css"):
+                name, mime = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+                              "/style.css": ("style.css", "text/css")}[path]
+                self.send(200, (WEB / name).read_bytes(), mime + "; charset=utf-8")
+            else:
+                self.send(404, {"error": "Маршрут не найден"})
+
+        def do_POST(self):
+            # Локальный демонстрационный API принимает только JSON и same-origin запросы.
+            origin = self.headers.get("Origin")
+            if origin and origin != "http://" + self.headers.get("Host", ""):
+                return self.send(403, {"error": "Недопустимый Origin"})
+            try:
+                if self.headers.get_content_type() != "application/json":
+                    return self.send(415, {"error": "Ожидается application/json"})
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= MAX_BODY:
+                    return self.send(413, {"error": "Недопустимый размер запроса"})
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ValueError("Ожидается JSON-объект")
+                if self.path == "/api/network":
+                    if set(body) != {"online"} or type(body["online"]) is not bool:
+                        raise ValueError("Нужно логическое поле online")
+                    with node.gate:
+                        node.online = body["online"]
+                    return self.send(200, {"online": node.online})
+                if self.path == "/api/sync":
+                    node.sync()
+                    return self.send(200, {"ok": True})
+                if self.path != "/api/tasks":
+                    return self.send(404, {"error": "Маршрут не найден"})
+                action = body.get("action")
+                if action not in ("create", "edit", "delete", "vote"):
+                    raise ValueError("Неизвестная операция")
+                allowed = {"action", "id", "title", "status"}
+                if set(body) - allowed:
+                    raise ValueError("Неизвестные поля")
+                fields = {k: v for k, v in body.items() if k in ("title", "status")}
+                if action == "create" and "title" not in fields:
+                    raise ValueError("Укажите название")
+                if "title" in fields:
+                    if not isinstance(fields["title"], str):
+                        raise ValueError("Название должно быть строкой")
+                    fields["title"] = fields["title"].strip()
+                    if not 1 <= len(fields["title"]) <= 200:
+                        raise ValueError("Название должно содержать от 1 до 200 символов")
+                if "status" in fields and fields["status"] not in crdt.STATUSES:
+                    raise ValueError("Недопустимый статус")
+                if action != "create" and (not isinstance(body.get("id"), str) or not body["id"]):
+                    raise ValueError("Укажите id задачи")
+                if action == "edit" and not fields:
+                    raise ValueError("Не указаны изменения")
+                task_id = node.store.change(action, body.get("id"), **fields)
+                self.send(201 if action == "create" else 200, {"id": task_id})
+            except KeyError:
+                self.send(404, {"error": "Задача не найдена или удалена"})
+            except (ValueError, TypeError):
+                self.send(400, {"error": "Некорректные данные: проверьте название, статус и формат JSON"})
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Узел CRDT Board")
+    parser.add_argument("--node", required=True)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--db", required=True)
+    parser.add_argument("--peer", action="append", default=[])
+    parser.add_argument("--token", default="local-coursework-cluster")
+    parser.add_argument("--interval", type=float, default=1)
+    args = parser.parse_args()
+    if not 0 < args.interval or not 1 <= len(args.node) <= 100:
+        parser.error("Нужны положительный интервал и node длиной 1–100 символов")
+    node = Node(args.node, args.db, args.peer, args.token, args.interval)
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(node))
+    worker = threading.Thread(target=node.run_sync, daemon=True)
+    worker.start()
+    print(f"Node {args.node}: http://127.0.0.1:{args.port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.stop.set()
+        worker.join()
+        server.server_close()
+        node.store.close()
+
+
+if __name__ == "__main__":
+    main()
