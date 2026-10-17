@@ -37,6 +37,7 @@ function openDocument(doc = null, kind = 'document') {
     item.append(element('summary', `${doc.heads.includes(id) ? 'Текущая ветка' : 'История'} · ${rev.stamp.join(' / ')} · ${rev.title}`));
     item.append(element('pre', rev.text || '(Пустой текст)'));
     item.append(button('Взять за основу', () => {
+      if ($('save-document').disabled) return;
       if (dirtyDocument() && !window.confirm('Заменить несохранённый текст выбранной версией?')) return;
       $('doc-title').value = rev.title;
       $('doc-text').value = rev.text;
@@ -95,9 +96,19 @@ $('doc-search').oninput = () => { if (state) window.renderDocuments(); };
 $('doc-text').oninput = updateDocumentLength;
 $('close-document').onclick = closeDocument;
 $('document-editor').addEventListener('cancel', event => { event.preventDefault(); closeDocument(); });
+$('document-editor').addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'KeyS') {
+    event.preventDefault();
+    if (!$('save-document').disabled && !event.repeat) $('document-form').requestSubmit();
+  }
+});
+$('save-document').title = 'Сохранить (Ctrl+S / ⌘S)';
+const saveHint = element('p', 'Сохранить: Ctrl+S (⌘S на macOS).', 'version');
+$('doc-length').after(saveHint);
 window.addEventListener('beforeunload', event => { if (dirtyDocument()) {event.preventDefault(); event.returnValue = '';} });
 $('document-form').onsubmit = async event => {
   event.preventDefault();
+  if ($('save-document').disabled) return;
   const title = $('doc-title').value.trim(), text = $('doc-text').value;
   if (!title) { $('doc-feedback').textContent = 'Введите непустое название.'; return; }
   const body = editingDocument ? {action:'save', id:editingDocument, title, text, parents:editorParents} : {action:'create', kind:editorKind, title, text};
