@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!.dockerignore
+!crdtboard/
+!crdtboard/**
+**/__pycache__/
+**/*.pyc

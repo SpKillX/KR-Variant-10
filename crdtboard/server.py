@@ -4,6 +4,7 @@ import argparse
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import signal
 from pathlib import Path
 import threading
 import time
@@ -19,8 +20,9 @@ WEB = Path(__file__).parent / "web"
 
 
 class Node:
-    def __init__(self, name, database, peers, token, interval):
+    def __init__(self, name, database, peers, token, interval, public_peers=None):
         self.name, self.peers, self.token, self.interval = name, peers, token, interval
+        self.public_peers = dict(zip(peers, public_peers or peers))
         self.store = Store(database, name)
         self.online = True
         self.gate = threading.RLock()
@@ -78,7 +80,8 @@ def handler_for(node):
                     state = node.store.snapshot()
                     self.send(200, {"node": node.name, "online": node.online,
                                     "tasks": crdt.visible(state), "documents": crdt.documents(state), "hash": crdt.digest(state),
-                                    "clock": crdt.max_clock(state), "peers": node.links,
+                                    "clock": crdt.max_clock(state),
+                                    "peers": {node.public_peers[p]: link for p, link in node.links.items()},
                                     "tombstones": sum(t["deleted"] for t in state["tasks"].values()) + sum(d["deleted"] for d in state["documents"].values())})
             elif path == "/internal/state":
                 if not hmac.compare_digest(self.headers.get("X-Cluster-Token", ""), node.token):
@@ -157,18 +160,26 @@ def main():
     parser = argparse.ArgumentParser(description="Узел CRDT Board")
     parser.add_argument("--node", required=True)
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--db", required=True)
     parser.add_argument("--peer", action="append", default=[])
+    parser.add_argument("--public-peer", action="append", default=[],
+                        help="Адрес соседа для браузера; порядок соответствует --peer")
     parser.add_argument("--token", default="local-coursework-cluster")
     parser.add_argument("--interval", type=float, default=1)
     args = parser.parse_args()
     if not 0 < args.interval or not 1 <= len(args.node) <= 100:
         parser.error("Нужны положительный интервал и node длиной 1–100 символов")
-    node = Node(args.node, args.db, args.peer, args.token, args.interval)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(node))
+    if args.public_peer and len(args.public_peer) != len(args.peer):
+        parser.error("Каждому --peer должен соответствовать --public-peer")
+    node = Node(args.node, args.db, args.peer, args.token, args.interval, args.public_peer)
+    server = ThreadingHTTPServer((args.host, args.port), handler_for(node))
+    def stop_on_signal(_signum, _frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop_on_signal)
     worker = threading.Thread(target=node.run_sync, daemon=True)
     worker.start()
-    print(f"Node {args.node}: http://127.0.0.1:{args.port}", flush=True)
+    print(f"Node {args.node}: http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
