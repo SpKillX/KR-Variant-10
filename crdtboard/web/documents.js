@@ -2,6 +2,17 @@ let editingDocument = null, editorParents = [], editorKind = 'document', editorB
 const draftValue = () => JSON.stringify([$('doc-title').value, $('doc-text').value]);
 const dirtyDocument = () => $('document-editor').open && draftValue() !== editorBaseline;
 
+const documentFilter = element('select');
+documentFilter.id = 'doc-filter';
+documentFilter.setAttribute('aria-label', 'Фильтр документов');
+for (const [value, label] of [['all', 'Все тексты'], ['note', 'Заметки'], ['document', 'Документы'], ['conflicts', 'С конфликтами']]) {
+  const option = element('option', label);
+  option.value = value;
+  documentFilter.append(option);
+}
+$('doc-search').after(documentFilter);
+documentFilter.onchange = () => { if (state) window.renderDocuments(); };
+
 function closeDocument() {
   if ($('save-document').disabled) return;
   if (dirtyDocument() && !window.confirm('Закрыть без сохранения изменений?')) return;
@@ -52,11 +63,14 @@ window.renderDocuments = function() {
     }
   }
   const query = $('doc-search').value.trim().toLocaleLowerCase();
-  const key = state.hash + query;
+  const filter = documentFilter.value;
+  const key = JSON.stringify([state.hash, query, filter]);
   if (key === docsKey) return;
   docsKey = key;
   $('document-list').replaceChildren();
   for (const doc of docs) {
+    if (filter === 'conflicts' && doc.heads.length < 2) continue;
+    if (filter !== 'all' && filter !== 'conflicts' && doc.kind !== filter) continue;
     const current = doc.heads.map(id => doc.revisions[id]);
     if (query && !current.some(r => `${r.title}\n${r.text}`.toLocaleLowerCase().includes(query))) continue;
     const rev = [...current].sort((a,b) => b.stamp[0] - a.stamp[0] || b.stamp[1].localeCompare(a.stamp[1]))[0];
@@ -73,7 +87,7 @@ window.renderDocuments = function() {
     card.append(actions);
     $('document-list').append(card);
   }
-  if (!$('document-list').children.length) $('document-list').append(element('p', query ? 'Ничего не найдено.' : 'Создайте первую заметку или документ для команды.', 'empty'));
+  if (!$('document-list').children.length) $('document-list').append(element('p', query || filter !== 'all' ? 'Нет текстов, соответствующих поиску и фильтру.' : 'Создайте первую заметку или документ для команды.', 'empty'));
 };
 $('new-note').onclick = () => openDocument(null, 'note');
 $('new-document').onclick = () => openDocument(null, 'document');
