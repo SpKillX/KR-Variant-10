@@ -25,7 +25,9 @@ class Store:
 
     def _read(self):
         clock, raw = self.db.execute("SELECT clock, state FROM replica WHERE id=1").fetchone()
-        return clock, json.loads(raw)
+        state = json.loads(raw)
+        state.setdefault("documents", {})
+        return clock, state
 
     def _write(self, clock, state):
         with self.db:
@@ -74,3 +76,42 @@ class Store:
 
     def close(self):
         self.db.close()
+
+    def document_change(self, body):
+        """Неизменяемые версии объединяются по UUID; браузер передаёт увиденных родителей.
+
+        Устаревшая вкладка создаёт альтернативную ветку, а не затирает чужой текст.
+        """
+        action = body.get("action")
+        if action not in ("create", "save", "delete"):
+            raise ValueError("Неизвестная операция документа")
+        allowed = {"create": {"action", "title", "text", "kind"},
+                   "save": {"action", "id", "title", "text", "parents"},
+                   "delete": {"action", "id"}}[action]
+        if set(body) != allowed:
+            raise ValueError("Проверьте поля документа")
+        with self.lock:
+            clock, state = self._read()
+            clock += 1
+            key = uuid.uuid4().hex if action == "create" else body["id"]
+            if not isinstance(key, str):
+                raise ValueError("Некорректный id")
+            if action == "create":
+                doc = {"kind": body["kind"], "deleted": False, "revisions": {}}
+                state["documents"][key] = doc
+            else:
+                doc = state["documents"].get(key)
+                if doc is None or doc["deleted"]:
+                    raise KeyError("Документ удалён или не найден")
+            if action == "delete":
+                doc["deleted"] = True
+            else:
+                parents = [] if action == "create" else body["parents"]
+                if not isinstance(parents, list) or (action == "save" and not parents) or any(not isinstance(p, str) or p not in doc["revisions"] for p in parents):
+                    raise ValueError("Неизвестные родительские версии")
+                doc["revisions"][uuid.uuid4().hex] = {
+                    "title": body["title"].strip() if isinstance(body["title"], str) else body["title"],
+                    "text": body["text"], "parents": parents, "stamp": [clock, self.node]}
+            crdt.validate(state)
+            self._write(clock, state)
+            return key

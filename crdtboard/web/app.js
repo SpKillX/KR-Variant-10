@@ -127,6 +127,7 @@ async function refresh() {
       $('peers').append(element('div', `${new URL(peer).port} · ${status}`, 'peer'));
     }
     renderBoard();
+    if (window.renderDocuments) window.renderDocuments();
   } catch (err) {
     $('connection').textContent = 'Сервер недоступен. Данные на экране могут быть устаревшими.';
     $('network').disabled = true;

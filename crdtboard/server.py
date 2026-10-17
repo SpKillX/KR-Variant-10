@@ -77,9 +77,9 @@ def handler_for(node):
                 with node.gate:
                     state = node.store.snapshot()
                     self.send(200, {"node": node.name, "online": node.online,
-                                    "tasks": crdt.visible(state), "hash": crdt.digest(state),
+                                    "tasks": crdt.visible(state), "documents": crdt.documents(state), "hash": crdt.digest(state),
                                     "clock": crdt.max_clock(state), "peers": node.links,
-                                    "tombstones": sum(t["deleted"] for t in state["tasks"].values())})
+                                    "tombstones": sum(t["deleted"] for t in state["tasks"].values()) + sum(d["deleted"] for d in state["documents"].values())})
             elif path == "/internal/state":
                 if not hmac.compare_digest(self.headers.get("X-Cluster-Token", ""), node.token):
                     return self.send(403, {"error": "Нет доступа"})
@@ -87,9 +87,9 @@ def handler_for(node):
                     if not node.online:
                         return self.send(503, {"error": "Узел изолирован"})
                     self.send(200, node.store.snapshot())
-            elif path in ("/", "/app.js", "/style.css"):
+            elif path in ("/", "/app.js", "/documents.js", "/style.css"):
                 name, mime = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-                              "/style.css": ("style.css", "text/css")}[path]
+                              "/style.css": ("style.css", "text/css"), "/documents.js": ("documents.js", "text/javascript")}[path]
                 self.send(200, (WEB / name).read_bytes(), mime + "; charset=utf-8")
             else:
                 self.send(404, {"error": "Маршрут не найден"})
@@ -117,6 +117,9 @@ def handler_for(node):
                 if self.path == "/api/sync":
                     node.sync()
                     return self.send(200, {"ok": True})
+                if self.path == "/api/documents":
+                    key = node.store.document_change(body)
+                    return self.send(201 if body["action"] == "create" else 200, {"id": key})
                 if self.path != "/api/tasks":
                     return self.send(404, {"error": "Маршрут не найден"})
                 action = body.get("action")

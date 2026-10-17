@@ -13,11 +13,19 @@ STATUSES = ("todo", "doing", "done")
 
 
 def empty():
-    return {"tasks": {}}
+    return {"tasks": {}, "documents": {}}
 
 
 def merge(left, right):
     result = deepcopy(left)
+    result.setdefault("documents", {})
+    for key, incoming in right.get("documents", {}).items():
+        if key not in result["documents"]:
+            result["documents"][key] = deepcopy(incoming)
+        else:
+            doc = result["documents"][key]
+            doc["deleted"] |= incoming["deleted"]
+            doc["revisions"].update(deepcopy(incoming["revisions"]))
     for task_id, incoming in right["tasks"].items():
         if task_id not in result["tasks"]:
             result["tasks"][task_id] = deepcopy(incoming)
@@ -34,9 +42,21 @@ def merge(left, right):
 
 
 def max_clock(state):
-    return max((task[field]["stamp"][0]
+    task_clock = max((task[field]["stamp"][0]
                 for task in state["tasks"].values()
                 for field in ("title", "status")), default=0)
+    return max([task_clock] + [r["stamp"][0] for d in state.get("documents", {}).values()
+                              for r in d["revisions"].values()])
+
+
+def heads(doc):
+    superseded = {p for revision in doc["revisions"].values() for p in revision["parents"]}
+    return sorted(set(doc["revisions"]) - superseded)
+
+
+def documents(state):
+    return [{"id": key, **deepcopy(doc), "heads": heads(doc)}
+            for key, doc in sorted(state.get("documents", {}).items()) if not doc["deleted"]]
 
 
 def digest(state):
@@ -53,8 +73,9 @@ def visible(state):
 
 def validate(state):
     """Проверка сетевого состояния до изменения локальной базы."""
-    if not isinstance(state, dict) or set(state) != {"tasks"} or not isinstance(state["tasks"], dict):
+    if not isinstance(state, dict) or set(state) not in ({"tasks"}, {"tasks", "documents"}) or not isinstance(state["tasks"], dict):
         raise ValueError("Некорректное состояние CRDT")
+    validate_documents(state.get("documents", {}))
     for key, task in state["tasks"].items():
         if not isinstance(key, str) or not 1 <= len(key) <= 100 or not isinstance(task, dict):
             raise ValueError("Некорректный идентификатор задачи")
@@ -77,3 +98,31 @@ def validate(state):
         for node, count in task["votes"].items():
             if not isinstance(node, str) or not 1 <= len(node) <= 100 or type(count) is not int or count < 0:
                 raise ValueError("Некорректная компонента счётчика")
+
+
+def validate_documents(docs):
+    if not isinstance(docs, dict):
+        raise ValueError("Некорректные документы")
+    for key, doc in docs.items():
+        if not isinstance(key, str) or not 1 <= len(key) <= 100 or not isinstance(doc, dict):
+            raise ValueError("Некорректный документ")
+        if set(doc) != {"kind", "deleted", "revisions"} or doc["kind"] not in ("note", "document") or type(doc["deleted"]) is not bool:
+            raise ValueError("Некорректный тип документа")
+        revisions = doc["revisions"]
+        if not isinstance(revisions, dict) or not revisions:
+            raise ValueError("Нет версий")
+        for rid, rev in revisions.items():
+            if not isinstance(rid, str) or not 1 <= len(rid) <= 100 or not isinstance(rev, dict) or set(rev) != {"title", "text", "stamp", "parents"}:
+                raise ValueError("Некорректная версия документа")
+            if not isinstance(rev["title"], str) or not 1 <= len(rev["title"].strip()) <= 200:
+                raise ValueError("Название: 1–200 символов")
+            if not isinstance(rev["text"], str) or len(rev["text"]) > 20000:
+                raise ValueError("Текст: не более 20 000 символов")
+            stamp = rev["stamp"]
+            if not isinstance(stamp, list) or len(stamp) != 2 or type(stamp[0]) is not int or not 1 <= stamp[0] < 2**63 or not isinstance(stamp[1], str) or not 1 <= len(stamp[1]) <= 100:
+                raise ValueError("Некорректная метка версии")
+            parents = rev["parents"]
+            if not isinstance(parents, list) or any(not isinstance(p, str) or p not in revisions for p in parents):
+                raise ValueError("Неизвестная родительская версия")
+            if any(revisions[p]["stamp"][0] >= stamp[0] for p in parents):
+                raise ValueError("Нарушен причинный порядок версий")

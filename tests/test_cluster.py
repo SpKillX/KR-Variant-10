@@ -97,6 +97,19 @@ class ClusterTests(unittest.TestCase):
         for i in range(3):
             self.api(i, '/api/network', {'online': True})
         self.wait_for(lambda: len({self.api(i)['hash'] for i in range(3)}) == 1)
+        doc_id = self.api(0, '/api/documents', {'action':'create','kind':'note','title':'Заметка','text':'Исходный текст'})['id']
+        self.wait_for(lambda: all(len(self.api(i)['documents']) == 1 for i in range(3)))
+        parents = self.api(0)['documents'][0]['heads']
+        for i in range(3):
+            self.api(i, '/api/network', {'online':False})
+            self.api(i, '/api/documents', {'action':'save','id':doc_id,'parents':parents,'title':'Заметка','text':f'Правка {i}'})
+        for i in range(3):
+            self.api(i, '/api/network', {'online':True})
+        self.wait_for(lambda: all(len(self.api(i)['documents'][0]['heads']) == 3 for i in range(3)))
+        doc = self.api(0)['documents'][0]
+        self.api(0, '/api/documents', {'action':'save','id':doc_id,'parents':doc['heads'],'title':'Итог','text':'Объединение'})
+        self.wait_for(lambda: all(len(self.api(i)['documents'][0]['heads']) == 1 for i in range(3)))
+        self.wait_for(lambda: len({self.api(i)['hash'] for i in range(3)}) == 1)
         result = self.api(0)
         self.assertEqual(len(result['tasks']), 4)
         shared = next(t for t in result['tasks'] if t['id'] == key)
