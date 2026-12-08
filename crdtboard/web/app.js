@@ -20,6 +20,13 @@ async function request(path, body) {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
   });
   const data = await response.json();
+  if (response.status === 401) {
+    document.body.classList.add('signed-out');
+    if ($('signin')) $('signin').hidden = false;
+    if ($('add-user')) $('add-user').hidden = true;
+    if ($('audit-panel')) $('audit-panel').hidden = true;
+    if ($('signout')) $('signout').hidden = true;
+  }
   if (!response.ok) throw new Error(data.error || `Ошибка HTTP ${response.status}`);
   return data;
 }

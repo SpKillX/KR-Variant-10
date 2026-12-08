@@ -35,6 +35,13 @@ class ClusterTests(unittest.TestCase):
 
     @classmethod
     def start(cls, index):
+        from crdtboard.auth import Auth
+        auth = Auth(str(Path(cls.temp.name) / f'{index}.db') + '.auth')
+        try:
+            auth.create('tester', 'test-password-123', 'admin')
+        except ValueError:
+            pass
+        auth.db.close()
         command = [sys.executable, '-m', 'crdtboard.server', '--node', 'ABC'[index],
                    '--port', str(cls.ports[index]), '--db', str(Path(cls.temp.name) / f'{index}.db'),
                    '--interval', '0.1']
@@ -54,6 +61,17 @@ class ClusterTests(unittest.TestCase):
 
     @classmethod
     def api(cls, index, path='/api/state', body=None, headers=None):
+        headers = dict(headers or {'Content-Type': 'application/json'})
+        if path.startswith('/api/'):
+            if not hasattr(cls,'cookies'):
+                cls.cookies = {}
+            if index not in cls.cookies:
+                login = Request(f'http://127.0.0.1:{cls.ports[index]}/api/login',
+                    data=json.dumps({'name':'tester','password':'test-password-123'}).encode(),
+                    headers={'Content-Type':'application/json'})
+                with urlopen(login, timeout=3) as response:
+                    cls.cookies[index] = response.headers['Set-Cookie'].split(';')[0]
+            headers['Cookie'] = cls.cookies[index]
         req = Request(f'http://127.0.0.1:{cls.ports[index]}{path}',
                       data=None if body is None else json.dumps(body).encode(),
                       headers=headers or {'Content-Type': 'application/json'})

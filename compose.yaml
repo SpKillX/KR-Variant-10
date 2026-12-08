@@ -7,7 +7,7 @@ x-node: &node
   restart: unless-stopped
   stop_grace_period: 15s
   healthcheck:
-    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/state', timeout=2).read()"]
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).read()"]
     interval: 10s
     timeout: 3s
     start_period: 5s

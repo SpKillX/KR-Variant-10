@@ -5,6 +5,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import signal
+from http.cookies import SimpleCookie
 from pathlib import Path
 import threading
 import time
@@ -13,6 +14,7 @@ from urllib.request import Request, urlopen
 
 from . import crdt
 from .store import Store
+from .auth import Auth
 
 
 MAX_BODY = 8 * 1024 * 1024
@@ -24,6 +26,7 @@ class Node:
         self.name, self.peers, self.token, self.interval = name, peers, token, interval
         self.public_peers = dict(zip(peers, public_peers or peers))
         self.store = Store(database, name)
+        self.auth = Auth(str(database) + '.auth')
         self.online = True
         self.gate = threading.RLock()
         self.sync_lock = threading.Lock()
@@ -68,6 +71,8 @@ def handler_for(node):
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            if hasattr(self, 'session_cookie'):
+                self.send_header('Set-Cookie', self.session_cookie)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
             self.end_headers()
@@ -75,6 +80,16 @@ def handler_for(node):
 
         def do_GET(self):
             path = self.path.split("?")[0]
+            if path == '/health':
+                return self.send(200, {'ok':True})
+            if path.startswith('/api/'):
+                user = self.current_user()
+                if not user:
+                    return self.send(401, {'error':'Войдите в аккаунт этого узла'})
+                if path == '/api/me':
+                    return self.send(200,user)
+                if path == '/api/audit':
+                    return self.send(200,node.auth.history())
             if path == "/api/state":
                 with node.gate:
                     state = node.store.snapshot()
@@ -90,6 +105,8 @@ def handler_for(node):
                     if not node.online:
                         return self.send(503, {"error": "Узел изолирован"})
                     self.send(200, node.store.snapshot())
+            elif path == '/auth.js':
+                self.send(200,(WEB / 'auth.js').read_bytes(),'text/javascript; charset=utf-8')
             elif path in ("/", "/app.js", "/documents.js", "/style.css"):
                 name, mime = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                               "/style.css": ("style.css", "text/css"), "/documents.js": ("documents.js", "text/javascript")}[path]
@@ -111,6 +128,26 @@ def handler_for(node):
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError("Ожидается JSON-объект")
+                if self.path == '/api/login':
+                    token = node.auth.login(body.get('name'),body.get('password'))
+                    if not token:
+                        return self.send(401,{'error':'Неверный логин или пароль'})
+                    self.session_cookie = f'session_{node.name}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800'
+                    return self.send(200,{'ok':True})
+                user = self.current_user()
+                if not user:
+                    return self.send(401,{'error':'Требуется вход'})
+                if self.path == '/api/logout':
+                    node.auth.logout(self.token())
+                    self.session_cookie = f'session_{node.name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'
+                    return self.send(200,{'ok':True})
+                if self.path == '/api/users':
+                    if user['role'] != 'admin':
+                        return self.send(403,{'error':'Нужен администратор'})
+                    node.auth.create(body.get('name'),body.get('password'),body.get('role'))
+                    return self.send(201,{'ok':True})
+                if user['role'] == 'reader' or (self.path in ('/api/network','/api/sync') and user['role'] != 'admin'):
+                    return self.send(403,{'error':'Недостаточно прав'})
                 if self.path == "/api/network":
                     if set(body) != {"online"} or type(body["online"]) is not bool:
                         raise ValueError("Нужно логическое поле online")
@@ -122,6 +159,7 @@ def handler_for(node):
                     return self.send(200, {"ok": True})
                 if self.path == "/api/documents":
                     key = node.store.document_change(body)
+                    node.auth.record(user['name'], 'document:'+body['action'], key)
                     return self.send(201 if body["action"] == "create" else 200, {"id": key})
                 if self.path != "/api/tasks":
                     return self.send(404, {"error": "Маршрут не найден"})
@@ -147,11 +185,24 @@ def handler_for(node):
                 if action == "edit" and not fields:
                     raise ValueError("Не указаны изменения")
                 task_id = node.store.change(action, body.get("id"), **fields)
+                node.auth.record(user['name'], 'task:'+action, task_id)
                 self.send(201 if action == "create" else 200, {"id": task_id})
             except KeyError:
                 self.send(404, {"error": "Задача не найдена или удалена"})
             except (ValueError, TypeError):
                 self.send(400, {"error": "Некорректные данные: проверьте название, статус и формат JSON"})
+
+        def token(self):
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get('Cookie',''))
+                item = cookie.get('session_'+node.name)
+                return item.value if item else ''
+            except Exception:
+                return ''
+
+        def current_user(self):
+            return node.auth.user(self.token())
 
     return Handler
 
@@ -189,6 +240,7 @@ def main():
         worker.join()
         server.server_close()
         node.store.close()
+        node.auth.db.close()
 
 
 if __name__ == "__main__":
